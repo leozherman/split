@@ -3,6 +3,7 @@
 // again with the SDK's DxfParser the first time the panel opens.
 import { DxfParser, THREE } from '@x-viewer/core'
 
+const HIT_PX = 10 // how close (in screen pixels) the mouse must be to a cross
 const MAX_ROWS = 2000 // rendering more rows makes the panel sluggish; CSV has all
 
 // Entity type -> list of [label, point] pairs.
@@ -84,6 +85,94 @@ export class PointsPanel {
       const row = e.target.closest('tr[data-i]')
       if (row) this.zoomTo(this.visible[row.dataset.i], row)
     }
+
+    // Hover / click on the red layer crosses in the drawing.
+    this.tip = document.createElement('div')
+    this.tip.className = 'pp-tip'
+    this.tip.hidden = true
+    document.body.append(this.tip)
+    let down = null
+    let frame = 0
+    addEventListener('mousemove', (e) => {
+      if (!this.layerMarkers) return
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => this.onHover(e))
+    })
+    addEventListener('mousedown', (e) => { down = [e.clientX, e.clientY] })
+    addEventListener('click', (e) => {
+      const moved = down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4 // a pan, not a click
+      if (!moved && this.layerMarkers) this.onCanvasClick(e)
+    })
+  }
+
+  // Nearest layer cross within HIT_PX of the mouse, or null.
+  pick(e) {
+    const viewer = this.getViewer()
+    // The SDK lays a CSS2D <div> over the WebGL canvas, so either can be the target.
+    // Anything else (toolbar, panels, layout bar) is not a drawing hit.
+    const t = e.target
+    const onDrawing = t?.closest?.('#viewer') && (t.tagName === 'CANVAS' || t.classList.contains('css2d-renderer'))
+    const canvas = onDrawing && document.querySelector('#viewer canvas')
+    if (!viewer?.camera || !canvas) return null
+    const rect = canvas.getBoundingClientRect()
+    const v = new THREE.Vector3()
+    let best = null
+    let bestD = HIT_PX
+    for (const p of this.markerPoints ?? []) {
+      v.set(p.x, p.y, 0).project(viewer.camera)
+      const d = Math.hypot(rect.left + ((v.x + 1) / 2) * rect.width - e.clientX, rect.top + ((1 - v.y) / 2) * rect.height - e.clientY)
+      if (d < bestD) { bestD = d; best = p }
+    }
+    return best
+  }
+
+  onHover(e) {
+    const p = this.pick(e)
+    if (e.target?.style && (p || this.hovered)) e.target.style.cursor = p ? 'pointer' : ''
+    if (p !== this.hovered) {
+      this.hovered = p
+      this.setHighlight('hoverMarker', p)
+    }
+    this.tip.hidden = !p
+    if (p) {
+      this.tip.textContent = `X ${fmt(p.x)}   Y ${fmt(p.y)}`
+      this.tip.style.left = `${e.clientX + 14}px`
+      this.tip.style.top = `${e.clientY + 14}px`
+    }
+  }
+
+  // Clicking a cross selects its row in the list (no zoom).
+  onCanvasClick(e) {
+    const p = this.pick(e)
+    if (!p) return
+    this.setHighlight('pickMarker', p)
+    this.el.querySelector('tr.sel')?.classList.remove('sel')
+    const i = this.visible.indexOf(p)
+    const row = i >= 0 && this.el.querySelector(`tr[data-i="${i}"]`)
+    if (row) {
+      row.classList.add('sel')
+      row.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    } else {
+      this.el.querySelector('.pp-info').textContent =
+        `Point X ${fmt(p.x)}, Y ${fmt(p.y)} is beyond the first ${MAX_ROWS.toLocaleString()} rows — narrow the filter to see it.`
+    }
+  }
+
+  // Yellow square around a point (hover = thin, picked = the same, kept until next pick).
+  setHighlight(key, p) {
+    const viewer = this.getViewer()
+    if (this[key]) { this[key].removeFromParent(); this[key].geometry.dispose(); this[key] = null }
+    if (p && viewer?.scene) {
+      const m = ((this.zoomRadius || 1) / 4) * 1.4
+      const geom = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(p.x - m, p.y - m, 0), new THREE.Vector3(p.x + m, p.y - m, 0),
+        new THREE.Vector3(p.x + m, p.y + m, 0), new THREE.Vector3(p.x - m, p.y + m, 0),
+      ])
+      this[key] = new THREE.LineLoop(geom, new THREE.LineBasicMaterial({ color: 0xffd400, depthTest: false }))
+      this[key].renderOrder = 1e6 + 1
+      viewer.scene.add(this[key])
+    }
+    viewer?.enableRender?.()
   }
 
   async show() {
@@ -186,6 +275,12 @@ export class PointsPanel {
 
   setLayerMarkers(points) {
     const viewer = this.getViewer()
+    this.markerPoints = points?.length ? points : null
+    // The point set changed (filter, layer, toggle): drop stale highlights.
+    this.hovered = null
+    this.tip.hidden = true
+    this.setHighlight('hoverMarker', null)
+    this.setHighlight('pickMarker', null)
     if (this.layerMarkers) {
       this.layerMarkers.removeFromParent()
       this.layerMarkers.geometry.dispose()
