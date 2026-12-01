@@ -30,6 +30,28 @@
     #empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; color: #667; pointer-events: none; }
     #empty[hidden] { display: none; }
     #empty strong { display: block; font-size: 18px; color: #333; margin-bottom: 4px; }
+    .points-panel { position: fixed; top: 60px; right: 12px; bottom: 120px; width: 520px; max-width: calc(100vw - 24px); z-index: 900;
+      display: flex; flex-direction: column; background: rgba(240, 241, 243, .97); color: #222; border-radius: 6px; box-shadow: 0 4px 20px rgba(0,0,0,.35); font-size: 13px; }
+    .points-panel[hidden] { display: none; }
+    .pp-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid #d5d8dd; font-size: 15px; }
+    .pp-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pp-x { background: none; color: #444; font-size: 20px; padding: 0 6px; }
+    .pp-tools { display: flex; gap: 6px; align-items: center; padding: 8px 12px; }
+    .pp-tools input[type=search] { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid #c4c8ce; border-radius: 4px; font: inherit; }
+    .pp-tools select { padding: 4px; font: inherit; }
+    .pp-tools label { white-space: nowrap; }
+    .pp-tools button { padding: 5px 10px; }
+    .pp-info { padding: 0 12px 6px; color: #666; }
+    .pp-body { flex: 1; overflow: auto; border-top: 1px solid #d5d8dd; }
+    .pp-body table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    .pp-body th { position: sticky; top: 0; background: #e3e5e9; text-align: left; padding: 5px 8px; font-weight: 600; }
+    .pp-body td { padding: 3px 8px; border-bottom: 1px solid #e3e5e9; white-space: nowrap; }
+    .pp-body td:nth-child(2), .pp-body td:nth-child(3), .pp-body td:nth-child(4) { text-align: right; }
+    .pp-body td:last-child { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+    .pp-body tbody tr { cursor: pointer; }
+    .pp-body tbody tr:hover { background: #dbe7ff; }
+    .pp-body tbody tr.sel { background: #3d7eff; color: #fff; }
+    .pp-body small { color: inherit; opacity: .6; }
     body.dragging main::after { content: "Drop DWG or DXF file"; position: absolute; inset: 12px; display: grid; place-content: center;
       border: 3px dashed #3d7eff; border-radius: 12px; background: rgba(61, 126, 255, .12); font-size: 20px; color: #1d4fbf; z-index: 1000; }
   </style>

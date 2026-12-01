@@ -4,8 +4,10 @@ import {
   LayerManagerPlugin,
   MeasurementPlugin,
   ToolbarMenuId,
+  ToolbarMenuType,
   Viewer2dToolbarPlugin,
 } from '@x-viewer/plugins'
+import { PointsPanel } from './points.js'
 
 // SHX fonts used to render text in drawings (from the x-viewer examples).
 const FONTS = ['/fonts/hztxt.shx', '/fonts/simplex.shx']
@@ -14,6 +16,15 @@ const $ = (id) => document.getElementById(id)
 let viewer
 let plugins = []
 let loadToken = 0
+let currentFile = null // { name, data } of the drawing on screen, for the Points panel
+let toolbar
+
+const POINTS_MENU_ID = 'Points'
+const pointsPanel = new PointsPanel({
+  getFile: () => currentFile,
+  getViewer: () => viewer,
+  onClose: () => toolbar?.setActive(POINTS_MENU_ID, false),
+})
 
 function setStatus(text, isError = false) {
   $('status').textContent = text
@@ -40,7 +51,7 @@ async function createViewer(token) {
   if (token !== loadToken) return null
 
   let layers
-  const toolbar = new Viewer2dToolbarPlugin(v, {
+  toolbar = new Viewer2dToolbarPlugin(v, {
     menuConfig: {
       [ToolbarMenuId.Layers]: {
         onActive: () => {
@@ -56,7 +67,17 @@ async function createViewer(token) {
         },
         onDeactive: () => layers?.setVisible(false),
       },
+      [POINTS_MENU_ID]: {
+        icon: { default: 'icon-location-filled', active: 'icon-location-filled', iconFont: 'x-viewer-iconfont2' },
+        menuName: 'Points',
+        type: ToolbarMenuType.ToggleButton,
+        onActive: () => pointsPanel.show(),
+        onDeactive: () => pointsPanel.hide(),
+      },
     },
+    // The SDK replaces groups 0-3 with its defaults, so a custom button needs
+    // its own group (index 4), which renders after Settings.
+    groupConfig: [[], [], [], [], [POINTS_MENU_ID]],
   })
   plugins = [toolbar, new MeasurementPlugin(v), new BottomBarPlugin(v)]
   return v
@@ -64,6 +85,9 @@ async function createViewer(token) {
 
 async function openDrawing(name, data) {
   const token = ++loadToken
+  pointsPanel.hide()
+  // Keep our own copy: the loader may take ownership of the buffer it is given.
+  currentFile = { name, data: data.slice(0) }
   $('empty').hidden = true
   setStatus(`Loading ${name}…`)
   try {
@@ -110,4 +134,5 @@ addEventListener('drop', (e) => {
   openFile(e.dataTransfer.files[0])
 })
 
-window.getViewer = () => viewer // handy for poking at the API from DevTools
+window.getViewer = () => viewer
+window.getToolbar = () => toolbar // handy for poking at the API from DevTools
