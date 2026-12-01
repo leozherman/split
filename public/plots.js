@@ -70,18 +70,27 @@ export class PlotsPanel {
     addEventListener('click', (e) => {
       if (this.el.hidden || !this.onDrawing(e)) return
       if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return // a pan, not a click
-      if (this.draft) this.addDraftPoint(e)
+      if (this.moving) this.dropPoint()
+      else if (this.draft) this.addDraftPoint(e)
       else this.onMapClick(e)
+    })
+    addEventListener('dblclick', (e) => {
+      if (this.el.hidden || this.draft || this.moving || !this.onDrawing(e)) return
+      const p = this.pointAtScreen(e)
+      if (!p) return
+      if (p.source !== 'user') return this.hint('Points from the drawing cannot be moved. Double-click a point you created.', true)
+      this.startMove(p)
     })
     let frame = 0
     addEventListener('mousemove', (e) => {
-      if (this.el.hidden || !this.draft) return
+      if (this.el.hidden || !(this.draft || this.moving)) return
       cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => this.onDraftHover(e))
+      frame = requestAnimationFrame(() => (this.moving ? this.onMoveHover(e) : this.onDraftHover(e)))
     })
     // Capture phase: while drawing, Esc must only cancel the drawing. Otherwise the
     // SDK toolbar sees it too and switches the Plots button (and panel) off.
     addEventListener('keydown', (e) => {
+      if (!this.el.hidden && this.moving && e.key === 'Escape') { e.stopImmediatePropagation(); return this.cancelMove() }
       if (this.el.hidden || !this.draft) return
       if (e.key === 'Escape') { e.stopImmediatePropagation(); this.cancelDraft() }
       if (e.key === 'Backspace' && this.draft.length && !e.target.closest?.('input')) { this.draft.pop(); this.drawDraft() }
@@ -121,6 +130,7 @@ export class PlotsPanel {
   hide() {
     this.el.hidden = true
     this.cancelDraft()
+    this.cancelMove()
     this.group.removeFromParent()
     this.getViewer()?.enableRender?.()
   }
@@ -132,6 +142,7 @@ export class PlotsPanel {
     this.plots = []
     this.selected.clear()
     this.draft = null
+    this.moving = null
     this.nextId = 1
     this.q('.pp-title').textContent = 'Plots'
   }
@@ -203,12 +214,13 @@ export class PlotsPanel {
   }
 
   // Nearest plot border within HIT_PX: the exact point on it and which edge it is.
-  edgeAtScreen(e) {
+  edgeAtScreen(e, accept = () => true) {
     let best = null, bestD = HIT_PX
     for (const plot of this.plots) {
       const vs = this.verts(plot)
       vs.forEach((a, i) => {
         const b = vs[(i + 1) % vs.length]
+        if (!accept(a, b)) return
         const sa = this.worldToScreen(a), sb = this.worldToScreen(b)
         const dx = sb.x - sa.x, dy = sb.y - sa.y, len2 = dx * dx + dy * dy
         if (!len2) return
@@ -271,6 +283,72 @@ export class PlotsPanel {
     this.cancelDraft()
     this.select(plot.id)
     this.hint(`${plot.name} added.`)
+    return null
+  }
+
+  // ---------- moving points ----------
+
+  startMove(p) {
+    this.moving = { point: p, from: { x: p.x, y: p.y }, target: null, error: null }
+    this.selected.clear() // the double-click's own clicks may have selected a plot; show only the affected ones
+    this.hint('Moving the point: move the mouse and click to drop it. It snaps to points and borders. Esc cancels.')
+    this.render()
+  }
+
+  cancelMove() {
+    if (!this.moving) return
+    Object.assign(this.moving.point, this.moving.from)
+    this.moving = null
+    this.hint(null)
+    this.render()
+  }
+
+  // Plots that use the given point.
+  plotsUsing(id) { return this.plots.filter((p) => p.pointIds.includes(id)) }
+
+  onMoveHover(e) {
+    if (!this.onDrawing(e)) return
+    const m = this.moving, p = m.point
+    // Snap to another point (they will be merged) or to a border not touching this point.
+    const other = this.pointAtScreen(e, [...this.points.keys()].filter((id) => id !== p.id))
+    const edge = !other && this.edgeAtScreen(e, (a, b) => a.id !== p.id && b.id !== p.id)
+    const w = other ?? edge ?? this.screenToWorld(e)
+    if (!w) return
+    m.target = other ?? null
+    p.x = w.x
+    p.y = w.y
+    m.error = this.validate(this.plotsUsing(p.id))
+    this.hint(m.error ?? 'Click to drop the point here. Esc cancels.', !!m.error)
+    this.render()
+  }
+
+  dropPoint() {
+    const m = this.moving
+    if (m.error) return this.hint(m.error, true)
+    let p = m.point
+    if (m.target) { // merge into the point it was dropped on
+      for (const plot of this.plotsUsing(p.id)) plot.pointIds = plot.pointIds.map((id) => (id === p.id ? m.target.id : id))
+      this.points.delete(p.id)
+      p = m.target
+    }
+    for (const plot of this.plotsUsing(p.id)) if (plot.source === 'user') this.weld(plot)
+    this.moving = null
+    this.save()
+    this.hint('Point moved.')
+    this.render()
+  }
+
+  // Error message if any of these plots became invalid, else null.
+  validate(changed) {
+    const users = this.userPlots()
+    for (const plot of changed) {
+      if (plot.source !== 'user') continue
+      const vs = this.verts(plot)
+      if (!isSimple(vs)) return `${plot.name} would have crossing or touching edges here.`
+      if (!this.parentOf(vs)) return `${plot.name} would stick out of the drawing plot here.`
+      const clash = users.find((o) => o !== plot && overlaps(vs, this.verts(o)))
+      if (clash) return `${plot.name} would overlap ${clash.name} here.`
+    }
     return null
   }
 
@@ -450,12 +528,15 @@ export class PlotsPanel {
     for (const c of [...this.group.children]) { c.removeFromParent(); c.geometry?.dispose(); c.material?.dispose() }
     const m = this.markerSize()
     for (const plot of this.userPlots()) this.add(outline(this.verts(plot), CYAN))
-    for (const id of this.selected) {
+    const shown = new Set(this.selected)
+    if (this.moving) for (const p of this.plotsUsing(this.moving.point.id)) shown.add(p.id)
+    for (const id of shown) {
       const vs = this.verts(this.plot(id))
       this.add(fillMesh(vs, ORANGE, 0.35))
       this.add(outline(vs, ORANGE))
       this.add(crosses(vs, m, RED))
     }
+    if (this.moving) this.add(square(this.moving.point, m * 1.5, this.moving.error ? RED : YELLOW))
     this.getViewer()?.enableRender?.()
   }
 
