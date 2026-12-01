@@ -54,13 +54,15 @@ export class PlotsPanel {
         <button class="pl-csv secondary" title="Download your plots with corner coordinates and areas">Export CSV</button></div>
       <div class="pl-hint" hidden></div>
       <div class="pp-row pl-summary"><div class="pp-info"></div></div>
-      <div class="pp-body"><table><thead><tr><th>#</th><th>Name</th><th>Points</th><th class="num">Area</th></tr></thead><tbody></tbody></table></div>`
+      <div class="pp-body"><table><thead><tr><th>#</th><th>Name</th><th>Points</th><th class="num">Area</th><th></th></tr></thead><tbody></tbody></table></div>`
     document.body.append(this.el)
     this.q = (s) => this.el.querySelector(s)
     this.q('.pp-x').onclick = () => this.onClose()
     this.q('.pl-new').onclick = () => (this.draft ? this.cancelDraft() : this.startDraft())
     this.q('.pl-csv').onclick = () => this.exportCsv()
     this.q('tbody').onclick = (e) => {
+      const del = e.target.closest('.pl-del')
+      if (del) return this.onDeleteClick(del)
       const row = e.target.closest('tr[data-id]')
       if (row) this.select(row.dataset.id, e.shiftKey)
     }
@@ -273,7 +275,7 @@ export class PlotsPanel {
     if (!this.parentOf(corners)) return 'A new plot must lie completely inside a plot from the drawing. Pick another last corner.'
     const clash = this.userPlots().find((p) => overlaps(corners, this.verts(p)))
     if (clash) return `This would overlap ${clash.name}. Plots may share corners and borders but not area. Pick another last corner.`
-    const n = this.userPlots().length + 1
+    const n = Math.max(0, ...this.userPlots().map((p) => +(/^Plot (\d+)$/.exec(p.name)?.[1] ?? 0))) + 1
     const plot = this.addPlot({
       name: `Plot ${n}`, source: 'user', layer: USER_LAYER,
       pointIds: corners.map((c) => c.id ?? this.newPoint(c.x, c.y).id),
@@ -390,6 +392,29 @@ export class PlotsPanel {
     const p = { id: `p${this.nextId++}`, x, y, source: 'user' }
     this.points.set(p.id, p)
     return p
+  }
+
+  // ---------- deleting ----------
+
+  // First click arms the button, a second click within 3 s deletes.
+  onDeleteClick(btn) {
+    const id = btn.closest('tr').dataset.id
+    if (btn.classList.contains('armed')) return this.deletePlot(id)
+    btn.classList.add('armed')
+    btn.textContent = 'Delete?'
+    setTimeout(() => { btn.classList.remove('armed'); btn.textContent = '✕' }, 3000)
+  }
+
+  // Removes the plot and the points no other plot uses.
+  deletePlot(id) {
+    const plot = this.plot(id)
+    if (!plot || plot.source !== 'user') return
+    this.plots = this.plots.filter((p) => p !== plot)
+    this.selected.delete(id)
+    for (const pid of plot.pointIds) if (!this.plots.some((p) => p.pointIds.includes(pid))) this.points.delete(pid)
+    this.save()
+    this.render()
+    this.hint(`${plot.name} deleted. Points shared with other plots were kept.`)
   }
 
   // ---------- export ----------
@@ -566,7 +591,8 @@ export class PlotsPanel {
       : `<b>${sel.length} plots</b> selected — total area <b>${this.fmtArea(total)}</b>`
     this.q('tbody').innerHTML = this.plots.map((p, i) =>
       `<tr data-id="${p.id}" class="${this.selected.has(p.id) ? 'sel' : ''}"><td>${i + 1}</td>` +
-      `<td title="Layer: ${esc(p.layer)}">${p.source === 'user' ? '<span class="pl-dot"></span>' : ''}${esc(p.name)}</td><td>${p.pointIds.length}</td><td class="num">${this.fmtArea(this.areaOf(p))}</td></tr>`).join('')
+      `<td title="Layer: ${esc(p.layer)}">${p.source === 'user' ? '<span class="pl-dot"></span>' : ''}${esc(p.name)}</td><td>${p.pointIds.length}</td><td class="num">${this.fmtArea(this.areaOf(p))}</td>` +
+      `<td>${p.source === 'user' ? '<button class="pl-del" title="Delete this plot">✕</button>' : ''}</td></tr>`).join('')
     this.redraw()
   }
 }
