@@ -50,7 +50,8 @@ export class PlotsPanel {
     this.el.hidden = true
     this.el.innerHTML = `
       <div class="pp-head"><span class="pp-title">Plots</span><button class="pp-x" title="Close">×</button></div>
-      <div class="pp-tools"><button class="pl-new" title="Click ${PLOT_CORNERS} points on the map">+ New plot</button></div>
+      <div class="pp-tools"><button class="pl-new" title="Click ${PLOT_CORNERS} points on the map">+ New plot</button>
+        <button class="pl-csv secondary" title="Download your plots with corner coordinates and areas">Export CSV</button></div>
       <div class="pl-hint" hidden></div>
       <div class="pp-row pl-summary"><div class="pp-info"></div></div>
       <div class="pp-body"><table><thead><tr><th>#</th><th>Name</th><th>Points</th><th class="num">Area</th></tr></thead><tbody></tbody></table></div>`
@@ -58,6 +59,7 @@ export class PlotsPanel {
     this.q = (s) => this.el.querySelector(s)
     this.q('.pp-x').onclick = () => this.onClose()
     this.q('.pl-new').onclick = () => (this.draft ? this.cancelDraft() : this.startDraft())
+    this.q('.pl-csv').onclick = () => this.exportCsv()
     this.q('tbody').onclick = (e) => {
       const row = e.target.closest('tr[data-id]')
       if (row) this.select(row.dataset.id, e.shiftKey)
@@ -284,6 +286,33 @@ export class PlotsPanel {
     return p
   }
 
+  // ---------- export ----------
+
+  // One row per corner. Point IDs are numbered across the export, so a corner
+  // shared by several plots has the same ID in each of them.
+  csv() {
+    const ids = new Map()
+    const areaCol = this.unitToM ? 'area_m2' : 'area_units2'
+    const lines = [`plot,layer,points,${areaCol},corner,point_id,x,y`]
+    for (const plot of this.userPlots()) {
+      const a = this.areaOf(plot) * (this.unitToM ? this.unitToM ** 2 : 1)
+      this.verts(plot).forEach((v, i) => {
+        if (!ids.has(v.id)) ids.set(v.id, `P${ids.size + 1}`)
+        lines.push([csvCell(plot.name), plot.layer, plot.pointIds.length, a.toFixed(4), i + 1, ids.get(v.id), v.x, v.y].join(','))
+      })
+    }
+    return lines.join('\n') + '\n'
+  }
+
+  exportCsv() {
+    if (!this.userPlots().length) return this.hint('Create a plot first, then export.', true)
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([this.csv()], { type: 'text/csv' }))
+    a.download = `${this.fileKey.name.replace(/\.\w+$/, '')}-plots.csv`
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  }
+
   hint(text, isError = false) {
     const h = this.q('.pl-hint')
     h.hidden = !text
@@ -428,6 +457,8 @@ export class PlotsPanel {
     this.redraw()
   }
 }
+
+const csvCell = (v) => (/[",\n]/.test(v) ? `"${String(v).replace(/"/g, '""')}"` : v)
 
 // Inside or on the boundary (ray casting).
 function insidePolygon(p, vs) {
