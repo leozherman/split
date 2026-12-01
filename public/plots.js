@@ -1,7 +1,7 @@
 // "Plots" panel: lists the plots (closed polylines) in the drawing and lets the
 // user select them on the list or on the map.
 import { DxfParser, THREE } from '@x-viewer/core'
-import { area, isInside, isSimple } from './plots/geom.js'
+import { area, isInside, isSimple, overlaps, strictlyOnSegment, tolerance } from './plots/geom.js'
 
 const HIT_PX = 10 // how close (in screen pixels) the mouse must be to a point
 const UNIT_TO_M = { 1: 0.0254, 2: 0.3048, 4: 0.001, 5: 0.01, 6: 1 } // $INSUNITS -> metres
@@ -79,11 +79,13 @@ export class PlotsPanel {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => this.onDraftHover(e))
     })
+    // Capture phase: while drawing, Esc must only cancel the drawing. Otherwise the
+    // SDK toolbar sees it too and switches the Plots button (and panel) off.
     addEventListener('keydown', (e) => {
       if (this.el.hidden || !this.draft) return
-      if (e.key === 'Escape') this.cancelDraft()
+      if (e.key === 'Escape') { e.stopImmediatePropagation(); this.cancelDraft() }
       if (e.key === 'Backspace' && this.draft.length && !e.target.closest?.('input')) { this.draft.pop(); this.drawDraft() }
-    })
+    }, true)
   }
 
   // ---------- data ----------
@@ -257,16 +259,42 @@ export class PlotsPanel {
       if (!isSimple(corners)) return 'These corners do not form a valid plot (edges cross or points are in a line). Pick another last corner.'
     }
     if (!this.parentOf(corners)) return 'A new plot must lie completely inside a plot from the drawing. Pick another last corner.'
+    const clash = this.userPlots().find((p) => overlaps(corners, this.verts(p)))
+    if (clash) return `This would overlap ${clash.name}. Plots may share corners and borders but not area. Pick another last corner.`
     const n = this.userPlots().length + 1
     const plot = this.addPlot({
       name: `Plot ${n}`, source: 'user', layer: USER_LAYER,
       pointIds: corners.map((c) => c.id ?? this.newPoint(c.x, c.y).id),
     })
+    this.weld(plot)
     this.save()
     this.cancelDraft()
     this.hint(`${plot.name} added.`)
     this.select(plot.id)
     return null
+  }
+
+  // Make shared borders share points: a corner of one user plot lying in the
+  // middle of another user plot's edge is inserted into that edge (both ways).
+  weld(plot) {
+    const others = this.userPlots().filter((p) => p !== plot)
+    for (const other of others) this.insertPointsOnEdges(other, plot.pointIds)
+    const candidates = new Set(others.flatMap((p) => p.pointIds))
+    for (const dwg of this.plots) if (dwg.source === 'dwg') dwg.pointIds.forEach((id) => candidates.add(id))
+    this.insertPointsOnEdges(plot, candidates)
+  }
+
+  insertPointsOnEdges(plot, ids) {
+    const eps = tolerance(this.verts(plot))
+    for (const id of ids) {
+      if (plot.pointIds.includes(id)) continue
+      const p = this.points.get(id)
+      const n = plot.pointIds.length
+      for (let i = 0; i < n; i++) {
+        const a = this.points.get(plot.pointIds[i]), b = this.points.get(plot.pointIds[(i + 1) % n])
+        if (strictlyOnSegment(p, a, b, eps)) { plot.pointIds.splice(i + 1, 0, id); break }
+      }
+    }
   }
 
   // Smallest drawing (DWG) plot that contains the polygon.
@@ -430,9 +458,12 @@ export class PlotsPanel {
     this.getViewer()?.enableRender?.()
   }
 
+  // Overlays all go in three.js's transparent pass, so renderOrder alone decides
+  // the stacking: fill < outlines < crosses/markers.
   add(obj) {
-    obj.renderOrder = TOP
+    obj.renderOrder = TOP + (obj.isMesh ? 0 : obj.isLineSegments ? 2 : 1)
     obj.material.depthTest = false
+    obj.material.transparent = true
     this.group.add(obj)
   }
 

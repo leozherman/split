@@ -21,7 +21,7 @@ export const area = (poly) => Math.abs(signedArea(poly))
 
 const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
 
-function onSegment(p, a, b, eps) {
+export function onSegment(p, a, b, eps) {
   const len = Math.hypot(b.x - a.x, b.y - a.y)
   if (Math.abs(cross(a, b, p)) > eps * Math.max(len, 1)) return false
   return p.x >= Math.min(a.x, b.x) - eps && p.x <= Math.max(a.x, b.x) + eps &&
@@ -46,6 +46,12 @@ export function properlyCross(a, b, c, d, eps) {
   const s = (v, len) => (Math.abs(v) <= eps * Math.max(len, 1) ? 0 : Math.sign(v))
   const lcd = Math.hypot(d.x - c.x, d.y - c.y), lab = Math.hypot(b.x - a.x, b.y - a.y)
   return s(d1, lcd) * s(d2, lcd) < 0 && s(d3, lab) * s(d4, lab) < 0
+}
+
+// p lies on segment a-b, away from both ends.
+export function strictlyOnSegment(p, a, b, eps) {
+  const far = (q) => Math.hypot(p.x - q.x, p.y - q.y) > eps
+  return far(a) && far(b) && onSegment(p, a, b, eps)
 }
 
 const edges = (poly) => poly.map((p, i) => [p, poly[(i + 1) % poly.length]])
