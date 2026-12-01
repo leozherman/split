@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DWG Viewer</title>
+  <link rel="stylesheet" href="/iconfont/iconfont.css" />
+  <link rel="stylesheet" href="/iconfont/iconfont2.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "@x-viewer/core": "/vendor/core/index.esm.js",
+        "@x-viewer/plugins": "/vendor/plugins/index.esm.js",
+        "@x-viewer/ui": "/vendor/ui/index.esm.js"
+      }
+    }
+  </script>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; font: 14px/1.4 system-ui, sans-serif; }
+    body { display: flex; flex-direction: column; }
+    header { display: flex; align-items: center; gap: 12px; padding: 8px 12px; background: #1f2329; color: #fff; }
+    header h1 { font-size: 15px; font-weight: 600; margin: 0 8px 0 0; }
+    button { font: inherit; padding: 6px 12px; border: 0; border-radius: 6px; cursor: pointer; background: #3d7eff; color: #fff; }
+    button.secondary { background: #3a3f47; }
+    #status { color: #b8bec8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #status.error { color: #ff7b72; }
+    main { position: relative; flex: 1; min-height: 0; }
+    #viewer { position: absolute; inset: 0; overflow: hidden; }
+    #empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; color: #667; pointer-events: none; }
+    #empty[hidden] { display: none; }
+    #empty strong { display: block; font-size: 18px; color: #333; margin-bottom: 4px; }
+    body.dragging main::after { content: "Drop DWG or DXF file"; position: absolute; inset: 12px; display: grid; place-content: center;
+      border: 3px dashed #3d7eff; border-radius: 12px; background: rgba(61, 126, 255, .12); font-size: 20px; color: #1d4fbf; z-index: 1000; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>DWG Viewer</h1>
+    <button id="open">Open DWG / DXF…</button>
+    <button id="sample" class="secondary">Load sample</button>
+    <span id="status"></span>
+    <input id="file" type="file" accept=".dwg,.dxf" hidden />
+  </header>
+  <main>
+    <div id="viewer"></div>
+    <div id="empty"><strong>No drawing open</strong>Click "Open DWG / DXF…" or drop a file anywhere.</div>
+  </main>
+  <script type="module" src="/main.js"></script>
+</body>
+</html>
