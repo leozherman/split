@@ -41,7 +41,11 @@
     .pp-tools select { padding: 4px; font: inherit; max-width: 130px; }
     .pp-tools label { white-space: nowrap; }
     .pp-tools button { padding: 5px 10px; }
-    .pp-info { padding: 0 12px 6px; color: #666; }
+    .pp-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 12px 6px; }
+    .pp-row[hidden], .pp-showall[hidden] { display: none; }
+    .pp-info { color: #666; }
+    .pp-showall { padding: 4px 10px; white-space: nowrap; background: #3a3f47; }
+    .pp-showall.on { background: #e03131; }
     .pp-body { flex: 1; overflow: auto; border-top: 1px solid #d5d8dd; }
     .pp-body table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
     .pp-body th { position: sticky; top: 0; background: #e3e5e9; text-align: left; padding: 5px 8px; font-weight: 600; }

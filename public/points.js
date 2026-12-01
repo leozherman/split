@@ -68,7 +68,8 @@ export class PointsPanel {
         <label title="Show each coordinate once, even if several entities share it"><input class="pp-unique" type="checkbox" checked /> Unique</label>
         <button class="pp-csv" title="Download the filtered list as CSV">CSV</button>
       </div>
-      <div class="pp-info"></div>
+      <div class="pp-row"><div class="pp-info"></div>
+        <button class="pp-showall secondary" hidden title="Mark every point of this layer on the drawing, without zooming">Show all layer points</button></div>
       <div class="pp-body"><table><thead><tr><th>#</th><th>X</th><th>Y</th><th>Z</th><th>Type</th><th>Layer</th></tr></thead><tbody></tbody></table></div>`
     document.body.append(this.el)
     const q = (s) => this.el.querySelector(s)
@@ -78,6 +79,7 @@ export class PointsPanel {
     q('.pp-layer').onchange = () => this.render()
     q('.pp-unique').onchange = () => this.render()
     q('.pp-csv').onclick = () => this.downloadCsv()
+    q('.pp-showall').onclick = () => { this.showAll = !this.showAll; this.render() }
     q('tbody').onclick = (e) => {
       const row = e.target.closest('tr[data-i]')
       if (row) this.zoomTo(this.visible[row.dataset.i], row)
@@ -91,6 +93,7 @@ export class PointsPanel {
     if (this.fileKey === file) return this.render()
     this.fileKey = file
     this.points = null
+    this.showAll = false
     this.setInfo('Reading points…')
     try {
       const dxf = await new DxfParser().parseAsync(file.data.slice(0))
@@ -111,7 +114,12 @@ export class PointsPanel {
     }
   }
 
-  hide() { this.el.hidden = true; this.marker?.removeFromParent(); this.getViewer()?.enableRender?.() }
+  hide() {
+    this.el.hidden = true
+    this.showAll = false
+    this.marker?.removeFromParent()
+    this.setLayerMarkers(null)
+  }
   destroy() { this.el.remove() }
   setInfo(text) { this.el.querySelector('.pp-info').textContent = text; this.el.querySelector('tbody').replaceChildren() }
 
@@ -149,6 +157,45 @@ export class PointsPanel {
     this.el.querySelector('tbody').innerHTML = this.visible.map((p, i) =>
       `<tr data-i="${i}"><td>${i + 1}</td><td>${fmt(p.x)}</td><td>${fmt(p.y)}</td><td>${fmt(p.z)}</td>` +
       `<td title="${esc(p.role)}">${esc(p.type)}${p.shared > 1 ? ` <small>×${p.shared}</small>` : ''}</td><td>${esc(p.layer)}</td></tr>`).join('')
+
+    // "Show all layer points" is offered only while a single layer is selected.
+    // The markers follow the current filters (type, search) and cover every
+    // matching point, not just the rows rendered in the table.
+    const layerSelected = this.el.querySelector('.pp-layer').selectedIndex > 0
+    if (!layerSelected) this.showAll = false
+    const btn = this.el.querySelector('.pp-showall')
+    btn.hidden = !layerSelected
+    btn.textContent = this.showAll ? 'Hide layer points' : 'Show all layer points'
+    btn.classList.toggle('on', this.showAll)
+    this.setLayerMarkers(this.showAll ? rows : null)
+  }
+
+  // Red crosses, same size as the zoom-to-point marker, in one draw call.
+  crosses(points) {
+    const m = (this.zoomRadius || 1) / 4
+    const pos = new Float32Array(points.length * 12)
+    points.forEach((p, i) => {
+      pos.set([p.x - m, p.y, 0, p.x + m, p.y, 0, p.x, p.y - m, 0, p.x, p.y + m, 0], i * 12)
+    })
+    const geom = new THREE.BufferGeometry()
+    geom.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+    const obj = new THREE.LineSegments(geom, new THREE.LineBasicMaterial({ color: 0xff3030, depthTest: false }))
+    obj.renderOrder = 1e6
+    return obj
+  }
+
+  setLayerMarkers(points) {
+    const viewer = this.getViewer()
+    if (this.layerMarkers) {
+      this.layerMarkers.removeFromParent()
+      this.layerMarkers.geometry.dispose()
+      this.layerMarkers = null
+    }
+    if (points?.length && viewer?.scene) {
+      this.layerMarkers = this.crosses(points)
+      viewer.scene.add(this.layerMarkers)
+    }
+    viewer?.enableRender?.()
   }
 
   // Zoom the view to a point and drop a red cross marker on it.
@@ -160,13 +207,7 @@ export class PointsPanel {
     const r = this.zoomRadius || 1
     viewer.zoomToBBox(new THREE.Box3(new THREE.Vector3(p.x - r, p.y - r, -1), new THREE.Vector3(p.x + r, p.y + r, 1)))
     this.marker?.removeFromParent()
-    const m = r / 4
-    const geom = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(p.x - m, p.y, 0), new THREE.Vector3(p.x + m, p.y, 0),
-      new THREE.Vector3(p.x, p.y - m, 0), new THREE.Vector3(p.x, p.y + m, 0),
-    ])
-    this.marker = new THREE.LineSegments(geom, new THREE.LineBasicMaterial({ color: 0xff3030, depthTest: false }))
-    this.marker.renderOrder = 1e6
+    this.marker = this.crosses([p])
     viewer.scene?.add(this.marker)
     viewer.enableRender?.()
   }
