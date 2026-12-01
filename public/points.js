@@ -62,8 +62,9 @@ export class PointsPanel {
     this.el.innerHTML = `
       <div class="pp-head"><span class="pp-title">Points</span><button class="pp-x" title="Close">×</button></div>
       <div class="pp-tools">
-        <input class="pp-search" type="search" placeholder="Filter by layer, type or coordinate" />
+        <input class="pp-search" type="search" placeholder="Search…" />
         <select class="pp-type"></select>
+        <select class="pp-layer" title="Layer"></select>
         <label title="Show each coordinate once, even if several entities share it"><input class="pp-unique" type="checkbox" checked /> Unique</label>
         <button class="pp-csv" title="Download the filtered list as CSV">CSV</button>
       </div>
@@ -74,6 +75,7 @@ export class PointsPanel {
     q('.pp-x').onclick = () => this.onClose()
     q('.pp-search').oninput = () => this.render()
     q('.pp-type').onchange = () => this.render()
+    q('.pp-layer').onchange = () => this.render()
     q('.pp-unique').onchange = () => this.render()
     q('.pp-csv').onclick = () => this.downloadCsv()
     q('tbody').onclick = (e) => {
@@ -95,6 +97,9 @@ export class PointsPanel {
       if (this.fileKey !== file) return // another file was opened meanwhile
       this.points = extractPoints(dxf)
       this.zoomRadius = robustSize(this.points) / 30
+      const layers = [...new Set(this.points.map((p) => p.layer))].sort((a, b) => a.localeCompare(b))
+      this.el.querySelector('.pp-layer').innerHTML = `<option value="">All layers</option>` +
+        layers.map((l) => `<option value="${esc(l)}">${esc(l || '(no layer)')}</option>`).join('')
       const types = [...new Set(this.points.map((p) => p.type))].sort()
       this.el.querySelector('.pp-type').innerHTML =
         `<option value="">All types</option>` + types.map((t) => `<option>${esc(t)}</option>`).join('')
@@ -113,11 +118,14 @@ export class PointsPanel {
   filtered() {
     const term = this.el.querySelector('.pp-search').value.trim().toLowerCase()
     const type = this.el.querySelector('.pp-type').value
+    const layerSel = this.el.querySelector('.pp-layer')
+    const layer = layerSel.selectedIndex > 0 ? layerSel.value : null
     const unique = this.el.querySelector('.pp-unique').checked
     const seen = new Map()
     const out = []
     for (const p of this.points ?? []) {
       if (type && p.type !== type) continue
+      if (layer !== null && p.layer !== layer) continue
       if (term && !`${p.type} ${p.role} ${p.layer} ${fmt(p.x)} ${fmt(p.y)}`.toLowerCase().includes(term)) continue
       if (unique) {
         const key = `${fmt(p.x)},${fmt(p.y)},${fmt(p.z)}`
