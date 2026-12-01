@@ -1,12 +1,16 @@
 // "Plots" panel: lists the plots (closed polylines) in the drawing and lets the
 // user select them on the list or on the map.
 import { DxfParser, THREE } from '@x-viewer/core'
-import { area } from './plots/geom.js'
+import { area, isInside, isSimple } from './plots/geom.js'
 
 const HIT_PX = 10 // how close (in screen pixels) the mouse must be to a point
 const UNIT_TO_M = { 1: 0.0254, 2: 0.3048, 4: 0.001, 5: 0.01, 6: 1 } // $INSUNITS -> metres
 const ORANGE = 0xff8c00
 const RED = 0xff3030
+const CYAN = 0x00c8ff // user plots
+const YELLOW = 0xffd400 // plot being drawn
+const USER_LAYER = 'USER_PLOTS'
+const PLOT_CORNERS = 4
 const TOP = 1e6 // renderOrder that draws overlays above the drawing
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
@@ -46,22 +50,37 @@ export class PlotsPanel {
     this.el.hidden = true
     this.el.innerHTML = `
       <div class="pp-head"><span class="pp-title">Plots</span><button class="pp-x" title="Close">×</button></div>
+      <div class="pp-tools"><button class="pl-new" title="Click ${PLOT_CORNERS} points on the map">+ New plot</button></div>
+      <div class="pl-hint" hidden></div>
       <div class="pp-row pl-summary"><div class="pp-info"></div></div>
       <div class="pp-body"><table><thead><tr><th>#</th><th>Name</th><th>Points</th><th class="num">Area</th></tr></thead><tbody></tbody></table></div>`
     document.body.append(this.el)
     this.q = (s) => this.el.querySelector(s)
     this.q('.pp-x').onclick = () => this.onClose()
+    this.q('.pl-new').onclick = () => (this.draft ? this.cancelDraft() : this.startDraft())
     this.q('tbody').onclick = (e) => {
       const row = e.target.closest('tr[data-id]')
       if (row) this.select(row.dataset.id, e.shiftKey)
     }
 
     let down = null
-    addEventListener('mousedown', (e) => { down = [e.clientX, e.clientY] })
+    addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY] }, true)
     addEventListener('click', (e) => {
       if (this.el.hidden || !this.onDrawing(e)) return
       if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return // a pan, not a click
-      this.onMapClick(e)
+      if (this.draft) this.addDraftPoint(e)
+      else this.onMapClick(e)
+    })
+    let frame = 0
+    addEventListener('mousemove', (e) => {
+      if (this.el.hidden || !this.draft) return
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => this.onDraftHover(e))
+    })
+    addEventListener('keydown', (e) => {
+      if (this.el.hidden || !this.draft) return
+      if (e.key === 'Escape') this.cancelDraft()
+      if (e.key === 'Backspace' && this.draft.length && !e.target.closest?.('input')) { this.draft.pop(); this.drawDraft() }
     })
   }
 
@@ -84,6 +103,7 @@ export class PlotsPanel {
           pointIds: p.vertices.map((v) => this.pointAt(v.x, v.y, 'dwg').id),
         }))
         this.q('.pp-title').textContent = `Plots — ${file.name}`
+        this.load()
       } catch (err) {
         console.error(err)
         if (this.fileKey === file) this.setInfo(`Could not read plots: ${err?.message ?? err}`)
@@ -96,6 +116,7 @@ export class PlotsPanel {
 
   hide() {
     this.el.hidden = true
+    this.cancelDraft()
     this.group.removeFromParent()
     this.getViewer()?.enableRender?.()
   }
@@ -106,6 +127,7 @@ export class PlotsPanel {
     this.points.clear()
     this.plots = []
     this.selected.clear()
+    this.draft = null
     this.nextId = 1
     this.q('.pp-title').textContent = 'Plots'
   }
@@ -122,6 +144,164 @@ export class PlotsPanel {
     plot.id = `plot${this.nextId++}`
     this.plots.push(plot)
     return plot
+  }
+
+  userPlots() { return this.plots.filter((p) => p.source === 'user') }
+
+  // ---------- saving (browser storage, per file) ----------
+
+  storageKey() { return `plots:${this.fileKey.name}:${this.fileKey.data.byteLength}` }
+
+  // Plots are stored as coordinates; equal coordinates become one shared point again on load.
+  save() {
+    const data = this.userPlots().map((p) => ({ name: p.name, points: this.verts(p).map((v) => [v.x, v.y]) }))
+    try { localStorage.setItem(this.storageKey(), JSON.stringify(data)) } catch (err) { console.warn('Could not save plots', err) }
+  }
+
+  load() {
+    let data = []
+    try { data = JSON.parse(localStorage.getItem(this.storageKey()) ?? '[]') } catch {}
+    for (const p of data) {
+      this.addPlot({ name: p.name, source: 'user', layer: USER_LAYER, pointIds: p.points.map(([x, y]) => this.pointAt(x, y, 'user').id) })
+    }
+  }
+
+  // ---------- creating plots ----------
+
+  startDraft() {
+    if (!this.fileKey) return
+    this.draft = []
+    this.q('.pl-new').textContent = 'Cancel'
+    this.q('.pl-new').classList.add('on')
+    this.hint(`Click ${PLOT_CORNERS} corners on the map. Clicks near an existing point reuse it. Backspace undoes, Esc cancels.`)
+    this.drawDraft()
+  }
+
+  cancelDraft() {
+    if (!this.draft) return
+    this.draft = null
+    this.snap = null
+    this.cursor = null
+    this.q('.pl-new').textContent = '+ New plot'
+    this.q('.pl-new').classList.remove('on')
+    this.hint(null)
+    this.redraw()
+  }
+
+  // Existing point under the mouse, else a spot on a nearby plot border, else a free position.
+  draftPointFor(e) {
+    const p = this.pointAtScreen(e)
+    if (p) return { id: p.id, x: p.x, y: p.y }
+    const onEdge = this.edgeAtScreen(e)
+    if (onEdge) return { id: null, x: onEdge.x, y: onEdge.y, edge: onEdge.edge }
+    const w = this.screenToWorld(e)
+    return w && { id: null, x: w.x, y: w.y }
+  }
+
+  // Nearest plot border within HIT_PX: the exact point on it and which edge it is.
+  edgeAtScreen(e) {
+    let best = null, bestD = HIT_PX
+    for (const plot of this.plots) {
+      const vs = this.verts(plot)
+      vs.forEach((a, i) => {
+        const b = vs[(i + 1) % vs.length]
+        const sa = this.worldToScreen(a), sb = this.worldToScreen(b)
+        const dx = sb.x - sa.x, dy = sb.y - sa.y, len2 = dx * dx + dy * dy
+        if (!len2) return
+        const t = Math.max(0, Math.min(1, ((e.clientX - sa.x) * dx + (e.clientY - sa.y) * dy) / len2))
+        const d = Math.hypot(sa.x + t * dx - e.clientX, sa.y + t * dy - e.clientY)
+        if (d < bestD) {
+          bestD = d
+          best = { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y), edge: { plotId: plot.id, a: a.id, b: b.id } }
+        }
+      })
+    }
+    return best
+  }
+
+  onDraftHover(e) {
+    if (!this.onDrawing(e)) return
+    const p = this.draftPointFor(e)
+    this.snap = p && (p.id || p.edge) ? p : null
+    this.cursor = p
+    this.drawDraft()
+  }
+
+  addDraftPoint(e) {
+    const p = this.draftPointFor(e)
+    if (!p) return
+    const same = (a) => (p.id ? a.id === p.id : !a.id && a.x === p.x && a.y === p.y)
+    if (this.draft.some(same)) return this.hint('That point is already a corner of this plot.', true)
+    this.draft.push(p)
+    if (this.draft.length < PLOT_CORNERS) {
+      this.hint(`Corner ${this.draft.length} of ${PLOT_CORNERS} set. Backspace undoes, Esc cancels.`)
+      return this.drawDraft()
+    }
+    const error = this.finishDraft()
+    if (error) {
+      this.draft.pop() // let the user pick a different last corner
+      this.hint(error, true)
+      this.drawDraft()
+    }
+  }
+
+  // Returns an error message, or null after adding the plot.
+  finishDraft() {
+    let corners = this.draft
+    if (!isSimple(corners)) {
+      // Corners clicked "crosswise": try them in order around their centre.
+      const c = corners.reduce((m, p) => ({ x: m.x + p.x / corners.length, y: m.y + p.y / corners.length }), { x: 0, y: 0 })
+      corners = [...corners].sort((a, b) => Math.atan2(a.y - c.y, a.x - c.x) - Math.atan2(b.y - c.y, b.x - c.x))
+      if (!isSimple(corners)) return 'These corners do not form a valid plot (edges cross or points are in a line). Pick another last corner.'
+    }
+    if (!this.parentOf(corners)) return 'A new plot must lie completely inside a plot from the drawing. Pick another last corner.'
+    const n = this.userPlots().length + 1
+    const plot = this.addPlot({
+      name: `Plot ${n}`, source: 'user', layer: USER_LAYER,
+      pointIds: corners.map((c) => c.id ?? this.newPoint(c.x, c.y).id),
+    })
+    this.save()
+    this.cancelDraft()
+    this.hint(`${plot.name} added.`)
+    this.select(plot.id)
+    return null
+  }
+
+  // Smallest drawing (DWG) plot that contains the polygon.
+  parentOf(poly) {
+    let best = null
+    for (const plot of this.plots) {
+      if (plot.source !== 'dwg') continue
+      const vs = this.verts(plot)
+      if (isInside(poly, vs) && (!best || area(vs) < best.a)) best = { plot, a: area(vs) }
+    }
+    return best?.plot ?? null
+  }
+
+  newPoint(x, y) {
+    const p = { id: `p${this.nextId++}`, x, y, source: 'user' }
+    this.points.set(p.id, p)
+    return p
+  }
+
+  hint(text, isError = false) {
+    const h = this.q('.pl-hint')
+    h.hidden = !text
+    h.textContent = text ?? ''
+    h.classList.toggle('error', isError)
+  }
+
+  drawDraft() {
+    this.redraw()
+    if (!this.draft) return
+    const m = this.markerSize()
+    const pts = [...this.draft]
+    const tail = this.snap ?? this.cursor
+    if (tail && pts.length) this.add(polyline([...pts, tail], YELLOW))
+    else if (pts.length > 1) this.add(polyline(pts, YELLOW))
+    if (pts.length) this.add(crosses(pts, m, YELLOW))
+    if (this.snap) this.add(square(this.snap, m * 1.5, YELLOW))
+    this.getViewer()?.enableRender?.()
   }
 
   plot(id) { return this.plots.find((p) => p.id === id) }
@@ -211,6 +391,7 @@ export class PlotsPanel {
   redraw() {
     for (const c of [...this.group.children]) { c.removeFromParent(); c.geometry?.dispose(); c.material?.dispose() }
     const m = this.markerSize()
+    for (const plot of this.userPlots()) this.add(outline(this.verts(plot), CYAN))
     for (const id of this.selected) {
       const vs = this.verts(this.plot(id))
       this.add(fillMesh(vs, ORANGE, 0.35))
@@ -243,7 +424,7 @@ export class PlotsPanel {
       : `<b>${sel.length} plots</b> selected — total area <b>${this.fmtArea(total)}</b>`
     this.q('tbody').innerHTML = this.plots.map((p, i) =>
       `<tr data-id="${p.id}" class="${this.selected.has(p.id) ? 'sel' : ''}"><td>${i + 1}</td>` +
-      `<td title="${esc(p.layer)}">${esc(p.name)}</td><td>${p.pointIds.length}</td><td class="num">${this.fmtArea(this.areaOf(p))}</td></tr>`).join('')
+      `<td title="Layer: ${esc(p.layer)}">${p.source === 'user' ? '<span class="pl-dot"></span>' : ''}${esc(p.name)}</td><td>${p.pointIds.length}</td><td class="num">${this.fmtArea(this.areaOf(p))}</td></tr>`).join('')
     this.redraw()
   }
 }
@@ -261,6 +442,15 @@ function insidePolygon(p, vs) {
 function fillMesh(vs, color, opacity) {
   const shape = new THREE.Shape(vs.map((v) => new THREE.Vector2(v.x, v.y)))
   return new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ color, transparent: true, opacity, side: THREE.DoubleSide }))
+}
+
+function polyline(vs, color) {
+  const g = new THREE.BufferGeometry().setFromPoints(vs.map((v) => new THREE.Vector3(v.x, v.y, 0)))
+  return new THREE.Line(g, new THREE.LineBasicMaterial({ color }))
+}
+
+function square(p, m, color) {
+  return outline([{ x: p.x - m, y: p.y - m }, { x: p.x + m, y: p.y - m }, { x: p.x + m, y: p.y + m }, { x: p.x - m, y: p.y + m }], color)
 }
 
 function outline(vs, color) {

@@ -98,7 +98,7 @@ export class PointsPanel {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => this.onHover(e))
     })
-    addEventListener('mousedown', (e) => { down = [e.clientX, e.clientY] })
+    addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY] }, true)
     addEventListener('click', (e) => {
       const moved = down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4 // a pan, not a click
       if (!moved && this.layerMarkers) this.onCanvasClick(e)
