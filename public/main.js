@@ -8,6 +8,7 @@ import {
   Viewer2dToolbarPlugin,
 } from '@x-viewer/plugins'
 import { PointsPanel } from './points.js'
+import { PlotsPanel } from './plots.js'
 
 // SHX fonts used to render text in drawings (from the x-viewer examples).
 const FONTS = ['/fonts/hztxt.shx', '/fonts/simplex.shx']
@@ -24,6 +25,13 @@ const pointsPanel = new PointsPanel({
   getFile: () => currentFile,
   getViewer: () => viewer,
   onClose: () => toolbar?.setActive(POINTS_MENU_ID, false),
+})
+
+const PLOTS_MENU_ID = 'Plots'
+const plotsPanel = new PlotsPanel({
+  getFile: () => currentFile,
+  getViewer: () => viewer,
+  onClose: () => toolbar?.setActive(PLOTS_MENU_ID, false),
 })
 
 function setStatus(text, isError = false) {
@@ -74,10 +82,17 @@ async function createViewer(token) {
         onActive: () => pointsPanel.show(),
         onDeactive: () => pointsPanel.hide(),
       },
+      [PLOTS_MENU_ID]: {
+        icon: { default: 'icon-measure-area-color', active: 'icon-measure-area-color' },
+        menuName: 'Plots',
+        type: ToolbarMenuType.ToggleButton,
+        onActive: () => plotsPanel.show(),
+        onDeactive: () => plotsPanel.hide(),
+      },
     },
     // The SDK replaces groups 0-3 with its defaults, so a custom button needs
     // its own group (index 4), which renders after Settings.
-    groupConfig: [[], [], [], [], [POINTS_MENU_ID]],
+    groupConfig: [[], [], [], [], [POINTS_MENU_ID, PLOTS_MENU_ID]],
   })
   plugins = [toolbar, new MeasurementPlugin(v), new BottomBarPlugin(v)]
   return v
@@ -86,6 +101,7 @@ async function createViewer(token) {
 async function openDrawing(name, data) {
   const token = ++loadToken
   pointsPanel.hide()
+  plotsPanel.hide()
   // Keep our own copy: the loader may take ownership of the buffer it is given.
   currentFile = { name, data: data.slice(0) }
   $('empty').hidden = true
@@ -135,4 +151,5 @@ addEventListener('drop', (e) => {
 })
 
 window.getViewer = () => viewer
-window.getToolbar = () => toolbar // handy for poking at the API from DevTools
+window.getToolbar = () => toolbar
+window.getPlots = () => plotsPanel // handy for poking at the API from DevTools
