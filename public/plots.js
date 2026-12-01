@@ -269,8 +269,8 @@ export class PlotsPanel {
     this.weld(plot)
     this.save()
     this.cancelDraft()
-    this.hint(`${plot.name} added.`)
     this.select(plot.id)
+    this.hint(`${plot.name} added.`)
     return null
   }
 
@@ -374,6 +374,7 @@ export class PlotsPanel {
   select(id, additive = false) {
     if (additive) this.selected.has(id) ? this.selected.delete(id) : this.selected.add(id)
     else this.selected = new Set(id ? [id] : [])
+    if (!this.draft) this.hint(null)
     this.render()
   }
 
@@ -479,7 +480,7 @@ export class PlotsPanel {
     const sel = [...this.selected].map((id) => this.plot(id))
     this.q('.pp-info').innerHTML = !this.plots.length
       ? 'No plots (closed polylines) found in this drawing.'
-      : sel.length === 0 ? `${this.plots.length} plot(s). Click one in the list or on the map.`
+      : sel.length === 0 ? `${this.plots.length} plot(s). Click one in the list or on the map; Shift+click to select several.`
       : sel.length === 1 ? `<b>${esc(sel[0].name)}</b> — ${sel[0].pointIds.length} points — area <b>${this.fmtArea(total)}</b>`
       : `<b>${sel.length} plots</b> selected — total area <b>${this.fmtArea(total)}</b>`
     this.q('tbody').innerHTML = this.plots.map((p, i) =>
