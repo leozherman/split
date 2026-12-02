@@ -16,7 +16,7 @@ Click **Open DWG / DXF…** or drop a file on the page. Files are parsed in the 
 - Lists the closed polylines in the drawing as plots. Click one in the list or on the map to fill it orange and mark its points with red crosses. **Shift+click** selects several and shows their total area.
 - **+ New plot**: click 4 corners inside a drawing plot. Clicks snap to existing points and borders, so neighbouring plots share them. Plots may touch but never overlap.
 - **Split**: click 2 points on the border of one of your plots; the line between them cuts it into two plots. Clicks near the middle of a border snap to its exact midpoint, so opposite midpoints give two equal halves.
-- **Double-click** a point you created to move it; every plot using it reshapes. Invalid spots show red. **Esc** cancels.
+- **Double-click** a point to see its X/Y in the sidebar. For your own points, type new values (Enter applies) or use the **arrow keys** (Shift = 10×, step is adjustable); **Move with mouse** lets it follow the cursor. Every plot using the point reshapes; invalid moves are refused. **Esc** closes.
 - **✕** deletes a plot you created (points still used by other plots are kept). **Export CSV** saves your plots with corner coordinates and areas.
 - Your plots are saved in the browser, per drawing file.
 

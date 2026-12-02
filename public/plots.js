@@ -54,6 +54,18 @@ export class PlotsPanel {
         <button class="pl-split" title="Click 2 points on the border of one of your plots to cut it in two">Split</button>
         <button class="pl-csv secondary" title="Download your plots with corner coordinates and areas">Export CSV</button></div>
       <div class="pl-hint" hidden></div>
+      <div class="pl-point" hidden>
+        <div class="pl-point-head"><b class="pl-point-title">Point</b><span class="pl-point-used"></span><button class="pp-x pl-point-close" title="Done (Esc)">×</button></div>
+        <div class="pl-point-row">
+          <label>X <input class="pl-x" type="number" step="any" /></label>
+          <label>Y <input class="pl-y" type="number" step="any" /></label>
+        </div>
+        <div class="pl-point-row pl-point-edit">
+          <label title="Distance moved by each arrow key press (Shift = 10×)">Arrow step <input class="pl-step" type="number" step="any" min="0" value="0.1" /></label>
+          <button class="pl-follow secondary" title="The point follows the mouse; click to drop it">Move with mouse</button>
+        </div>
+        <div class="pl-point-note"></div>
+      </div>
       <div class="pp-row pl-summary"><div class="pp-info"></div></div>
       <div class="pp-body"><table><thead><tr><th>#</th><th>Name</th><th>Points</th><th class="num">Area</th><th></th></tr></thead><tbody></tbody></table></div>`
     document.body.append(this.el)
@@ -62,6 +74,13 @@ export class PlotsPanel {
     this.q('.pl-new').onclick = () => (this.draftMode === 'new' ? this.cancelDraft() : (this.cancelDraft(), this.startDraft('new')))
     this.q('.pl-split').onclick = () => (this.draftMode === 'split' ? this.cancelDraft() : (this.cancelDraft(), this.startDraft('split')))
     this.q('.pl-csv').onclick = () => this.exportCsv()
+    this.q('.pl-point-close').onclick = () => this.endEdit()
+    this.q('.pl-follow').onclick = () => this.editing && this.startMove(this.editing)
+    for (const sel of ['.pl-x', '.pl-y']) {
+      const input = this.q(sel)
+      input.onchange = () => this.applyInputs()
+      input.onkeydown = (e) => { if (e.key === 'Enter') input.blur() } // blur fires change
+    }
     this.q('tbody').onclick = (e) => {
       const del = e.target.closest('.pl-del')
       if (del) return this.onDeleteClick(del)
@@ -82,8 +101,7 @@ export class PlotsPanel {
       if (this.el.hidden || this.draft || this.moving || !this.onDrawing(e)) return
       const p = this.pointAtScreen(e)
       if (!p) return
-      if (p.source !== 'user') return this.hint('Points from the drawing cannot be moved. Double-click a point you created.', true)
-      this.startMove(p)
+      this.startEdit(p)
     })
     let frame = 0
     addEventListener('mousemove', (e) => {
@@ -95,6 +113,16 @@ export class PlotsPanel {
     // SDK toolbar sees it too and switches the Plots button (and panel) off.
     addEventListener('keydown', (e) => {
       if (!this.el.hidden && this.moving && e.key === 'Escape') { e.stopImmediatePropagation(); return this.cancelMove() }
+      if (!this.el.hidden && this.editing && !this.draft && !this.moving) {
+        const typing = e.target.closest?.('input, select, textarea')
+        if (e.key === 'Escape' && !typing) { e.stopImmediatePropagation(); return this.endEdit() }
+        const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key]
+        if (dir && !typing) {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          return this.nudge(dir, e.shiftKey ? 10 : 1)
+        }
+      }
       if (this.el.hidden || !this.draft) return
       if (e.key === 'Escape') { e.stopImmediatePropagation(); this.cancelDraft() }
       if (e.key === 'Backspace' && this.draft.length && !e.target.closest?.('input')) { this.draft.pop(); this.drawDraft() }
@@ -135,6 +163,7 @@ export class PlotsPanel {
     this.el.hidden = true
     this.cancelDraft()
     this.cancelMove()
+    this.endEdit()
     this.group.removeFromParent()
     this.getViewer()?.enableRender?.()
   }
@@ -147,6 +176,7 @@ export class PlotsPanel {
     this.selected.clear()
     this.draft = null
     this.moving = null
+    this.editing = null
     this.nextId = 1
     this.q('.pp-title').textContent = 'Plots'
   }
@@ -375,6 +405,74 @@ export class PlotsPanel {
 
   // ---------- moving points ----------
 
+  // ---------- editing a point (double-click) ----------
+
+  startEdit(p) {
+    this.cancelMove()
+    this.editing = p
+    this.selected.clear() // the double-click's own clicks may have selected a plot; show only the affected ones
+    this.render()
+  }
+
+  endEdit() {
+    if (!this.editing) return
+    this.editing = null
+    this.render()
+  }
+
+  // Moves the editing point to (x, y) if every plot using it stays valid.
+  // Returns true on success; otherwise puts the point back and explains.
+  tryMoveTo(x, y) {
+    const p = this.editing
+    if (!p || p.source !== 'user' || !Number.isFinite(x) || !Number.isFinite(y)) return false
+    const from = { x: p.x, y: p.y }
+    p.x = x
+    p.y = y
+    const error = this.validate(this.plotsUsing(p.id))
+    if (error) {
+      Object.assign(p, from)
+      this.hint(`${error} The point was not moved.`, true)
+      this.render()
+      return false
+    }
+    for (const plot of this.plotsUsing(p.id)) if (plot.source === 'user') this.weld(plot)
+    this.save()
+    this.hint(null)
+    this.render()
+    return true
+  }
+
+  applyInputs() {
+    if (this.editing) this.tryMoveTo(parseFloat(this.q('.pl-x').value), parseFloat(this.q('.pl-y').value))
+  }
+
+  nudge([dx, dy], factor) {
+    const p = this.editing
+    if (!p) return
+    if (p.source !== 'user') return this.hint('Points from the drawing cannot be moved.', true)
+    const step = (parseFloat(this.q('.pl-step').value) || 0.1) * factor
+    this.tryMoveTo(p.x + dx * step, p.y + dy * step)
+  }
+
+  renderEditor() {
+    const box = this.q('.pl-point'), p = this.editing
+    box.hidden = !p
+    if (!p) return
+    const editable = p.source === 'user'
+    const used = this.plotsUsing(p.id).map((pl) => pl.name)
+    this.q('.pl-point-title').textContent = editable ? 'Your point' : 'Drawing point'
+    this.q('.pl-point-used').textContent = used.length ? ` — used by ${used.join(', ')}` : ''
+    for (const sel of ['.pl-x', '.pl-y']) {
+      const input = this.q(sel)
+      input.disabled = !editable
+      if (document.activeElement !== input || this.moving) input.value = +(sel === '.pl-x' ? p.x : p.y).toFixed(4)
+    }
+    this.q('.pl-point-edit').hidden = !editable
+    this.q('.pl-point-note').textContent = editable
+      ? 'Type X/Y and press Enter, or use the arrow keys (Shift = 10×). Esc closes.'
+      : 'Points from the drawing cannot be moved.'
+  }
+
   startMove(p) {
     this.moving = { point: p, from: { x: p.x, y: p.y }, target: null, error: null }
     this.selected.clear() // the double-click's own clicks may have selected a plot; show only the affected ones
@@ -420,6 +518,7 @@ export class PlotsPanel {
     }
     for (const plot of this.plotsUsing(p.id)) if (plot.source === 'user') this.weld(plot)
     this.moving = null
+    this.editing = p
     this.save()
     this.hint('Point moved.')
     this.render()
@@ -497,6 +596,7 @@ export class PlotsPanel {
     this.plots = this.plots.filter((p) => p !== plot)
     this.selected.delete(id)
     for (const pid of plot.pointIds) if (!this.plots.some((p) => p.pointIds.includes(pid))) this.points.delete(pid)
+    if (this.editing && !this.points.has(this.editing.id)) this.editing = null
     this.save()
     this.render()
     this.hint(`${plot.name} deleted. Points shared with other plots were kept.`)
@@ -639,14 +739,15 @@ export class PlotsPanel {
     const m = this.markerSize()
     for (const plot of this.userPlots()) this.add(outline(this.verts(plot), CYAN))
     const shown = new Set(this.selected)
-    if (this.moving) for (const p of this.plotsUsing(this.moving.point.id)) shown.add(p.id)
+    const focus = this.moving?.point ?? this.editing
+    if (focus) for (const p of this.plotsUsing(focus.id)) shown.add(p.id)
     for (const id of shown) {
       const vs = this.verts(this.plot(id))
       this.add(fillMesh(vs, ORANGE, 0.35))
       this.add(outline(vs, ORANGE))
       this.add(crosses(vs, m, RED))
     }
-    if (this.moving) this.add(square(this.moving.point, m * 1.5, this.moving.error ? RED : YELLOW))
+    if (focus) this.add(square(focus, m * 1.5, this.moving?.error ? RED : YELLOW))
     this.getViewer()?.enableRender?.()
   }
 
@@ -667,6 +768,7 @@ export class PlotsPanel {
   }
 
   render() {
+    this.renderEditor()
     const total = [...this.selected].reduce((s, id) => s + this.areaOf(this.plot(id)), 0)
     const sel = [...this.selected].map((id) => this.plot(id))
     this.q('.pp-info').innerHTML = !this.plots.length
