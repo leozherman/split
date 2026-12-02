@@ -11,6 +11,10 @@ pnpm start   # http://localhost:5173 (PORT=8080 pnpm start to change)
 
 Click **Open DWG / DXF…** or drop a file on the page. Files are parsed in the browser, never uploaded.
 
+## Points menu: CSV import
+
+**Import CSV** adds survey points (`Nr,Code,X,Y`, header optional; comma, semicolon or tab separated) as a new layer named after the file. If the file uses the surveying convention X = north, Y = east, X and Y are swapped automatically so the points land on the drawing. Imported layers are saved in the browser per drawing; **Remove layer** deletes one.
+
 ## Plots menu
 
 - Lists the closed polylines in the drawing as plots. Click one in the list or on the map to fill it orange and mark its points with red crosses. **Shift+click** selects several and shows their total area.

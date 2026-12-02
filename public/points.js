@@ -2,6 +2,7 @@
 // The viewer frees its parsed entities after rendering, so we parse the file
 // again with the SDK's DxfParser the first time the panel opens.
 import { DxfParser, THREE } from '@x-viewer/core'
+import { boxOf, csvPoint, nearBox, parseSurveyCsv, shouldSwap } from './points/csv.js'
 
 const HIT_PX = 10 // how close (in screen pixels) the mouse must be to a cross
 const MAX_ROWS = 2000 // rendering more rows makes the panel sluggish; CSV has all
@@ -69,8 +70,12 @@ export class PointsPanel {
         <label title="Show each coordinate once, even if several entities share it"><input class="pp-unique" type="checkbox" checked /> Unique</label>
         <button class="pp-csv" title="Download the filtered list as CSV">CSV</button>
       </div>
+      <div class="pp-note" hidden></div>
       <div class="pp-row"><div class="pp-info"></div>
-        <button class="pp-showall secondary" hidden title="Mark every point of this layer on the drawing, without zooming">Show all layer points</button></div>
+        <span class="pp-actions"><button class="pp-import secondary" title="Add points from a CSV file (Nr,Code,X,Y) as a new layer">Import CSV</button>
+        <input class="pp-file" type="file" accept=".csv,.txt,text/csv" hidden />
+        <button class="pp-remove secondary" hidden title="Remove this imported layer">Remove layer</button>
+        <button class="pp-showall secondary" hidden title="Mark every point of this layer on the drawing, without zooming">Show all layer points</button></span></div>
       <div class="pp-body"><table><thead><tr><th>#</th><th>X</th><th>Y</th><th>Z</th><th>Type</th><th>Layer</th></tr></thead><tbody></tbody></table></div>`
     document.body.append(this.el)
     const q = (s) => this.el.querySelector(s)
@@ -80,6 +85,13 @@ export class PointsPanel {
     q('.pp-layer').onchange = () => this.render()
     q('.pp-unique').onchange = () => this.render()
     q('.pp-csv').onclick = () => this.downloadCsv()
+    q('.pp-import').onclick = () => (this.points ? q('.pp-file').click() : this.note('Open a drawing and wait for its points to load first.', true))
+    q('.pp-file').onchange = async (e) => {
+      const f = e.target.files[0]
+      e.target.value = '' // allow importing the same file again
+      if (f) this.importCsv(f.name, await f.text())
+    }
+    q('.pp-remove').onclick = () => this.removeImported(q('.pp-layer').value)
     q('.pp-showall').onclick = () => { this.showAll = !this.showAll; this.render() }
     q('tbody').onclick = (e) => {
       const row = e.target.closest('tr[data-i]')
@@ -189,18 +201,104 @@ export class PointsPanel {
       if (this.fileKey !== file) return // another file was opened meanwhile
       this.points = extractPoints(dxf)
       this.zoomRadius = robustSize(this.points) / 30
-      const layers = [...new Set(this.points.map((p) => p.layer))].sort((a, b) => a.localeCompare(b))
-      this.el.querySelector('.pp-layer').innerHTML = `<option value="">All layers</option>` +
-        layers.map((l) => `<option value="${esc(l)}">${esc(l || '(no layer)')}</option>`).join('')
-      const types = [...new Set(this.points.map((p) => p.type))].sort()
-      this.el.querySelector('.pp-type').innerHTML =
-        `<option value="">All types</option>` + types.map((t) => `<option>${esc(t)}</option>`).join('')
+      this.imported = this.loadImported()
+      for (const { layer, points } of this.imported) this.points.push(...points.map((r) => csvPoint(r, layer)))
+      this.note(null)
+      this.fillFilters()
       this.el.querySelector('.pp-title').textContent = `Points — ${file.name}`
       this.render()
     } catch (err) {
       console.error(err)
       if (this.fileKey === file) this.setInfo(`Could not read points: ${err?.message ?? err}`)
     }
+  }
+
+  // Layer and type dropdowns, keeping the current choice when it still exists.
+  fillFilters(selectLayer) {
+    const layerSel = this.el.querySelector('.pp-layer'), typeSel = this.el.querySelector('.pp-type')
+    const keepLayer = selectLayer ?? (layerSel.selectedIndex > 0 ? layerSel.value : null), keepType = typeSel.value
+    const imported = new Set(this.imported.map((l) => l.layer))
+    const layers = [...new Set(this.points.map((p) => p.layer))].sort((a, b) => a.localeCompare(b))
+    layerSel.innerHTML = `<option value="">All layers</option>` + layers.map((l) =>
+      `<option value="${esc(l)}">${esc(l || '(no layer)')}${imported.has(l) ? ' (imported)' : ''}</option>`).join('')
+    if (keepLayer !== null && layers.includes(keepLayer)) layerSel.value = keepLayer
+    const types = [...new Set(this.points.map((p) => p.type))].sort()
+    typeSel.innerHTML = `<option value="">All types</option>` + types.map((t) => `<option>${esc(t)}</option>`).join('')
+    typeSel.value = types.includes(keepType) ? keepType : ''
+  }
+
+  note(text, isError = false) {
+    const n = this.el.querySelector('.pp-note')
+    n.hidden = !text
+    n.textContent = text ?? ''
+    n.classList.toggle('error', isError)
+  }
+
+  // ---------- CSV import ----------
+
+  importKey() { return `points-import:${this.fileKey.name}:${this.fileKey.data.byteLength}` }
+
+  loadImported() {
+    try { return JSON.parse(localStorage.getItem(this.importKey()) ?? '[]') } catch { return [] }
+  }
+
+  saveImported() {
+    try { localStorage.setItem(this.importKey(), JSON.stringify(this.imported)) } catch (err) {
+      this.note(`Imported, but could not save for next time (browser storage full?): ${err.message}`, true)
+    }
+  }
+
+  importCsv(fileName, text) {
+    const { rows, skipped, error } = parseSurveyCsv(text)
+    if (error) return this.note(error, true)
+    if (!rows.length) return this.note(`No points found in ${fileName}.`, true)
+
+    // Survey files often use X = north, Y = east, the reverse of CAD drawings.
+    // Use whichever reading puts the points on the drawing.
+    const drawing = this.points.filter((p) => p.type !== 'CSV')
+    const swap = shouldSwap(rows, drawing)
+    const placed = rows.map((r) => (swap ? { ...r, x: r.y, y: r.x } : r))
+
+    const base = `CSV ${fileName.replace(/\.\w+$/, '')}`
+    const names = new Set(this.points.map((p) => p.layer))
+    let layer = base
+    for (let n = 2; names.has(layer); n++) layer = `${base} (${n})`
+
+    const stored = placed.map((r) => [r.x, r.y, r.z, r.nr, r.code])
+    this.imported.push({ layer, points: stored })
+    this.points.push(...stored.map((r) => csvPoint(r, layer)))
+    this.saveImported()
+
+    this.fillFilters(layer)
+    this.el.querySelector('.pp-search').value = ''
+    this.showAll = true
+    this.render()
+    this.zoomToPoints([...placed, ...(drawing.length ? [{ x: boxOf(drawing).minX, y: boxOf(drawing).minY }, { x: boxOf(drawing).maxX, y: boxOf(drawing).maxY }] : [])])
+    const outside = drawing.length ? placed.filter((p) => !nearBox(p, boxOf(drawing))).length : 0
+    this.note(`Imported ${placed.length} point${placed.length === 1 ? '' : 's'} into layer "${layer}".` +
+      (swap ? ' X and Y were swapped (the file uses X = north, Y = east) so the points line up with the drawing.' : '') +
+      (skipped ? ` Skipped ${skipped} line${skipped === 1 ? '' : 's'} without valid coordinates.` : '') +
+      (outside ? ` ${outside} point${outside === 1 ? ' is' : 's are'} far outside the drawing.` : ''), outside > 0)
+  }
+
+  removeImported(layer) {
+    if (!this.imported.some((l) => l.layer === layer)) return
+    this.imported = this.imported.filter((l) => l.layer !== layer)
+    this.points = this.points.filter((p) => p.layer !== layer)
+    this.saveImported()
+    this.showAll = false
+    this.fillFilters('')
+    this.el.querySelector('.pp-layer').selectedIndex = 0
+    this.render()
+    this.note(`Removed layer "${layer}".`)
+  }
+
+  zoomToPoints(pts) {
+    const viewer = this.getViewer()
+    if (!viewer || !pts.length) return
+    const b = boxOf(pts), pad = Math.max(b.maxX - b.minX, b.maxY - b.minY, this.zoomRadius || 1) * 0.3
+    viewer.zoomToBBox(new THREE.Box3(new THREE.Vector3(b.minX - pad, b.minY - pad, -1), new THREE.Vector3(b.maxX + pad, b.maxY + pad, 1)))
+    viewer.enableRender?.()
   }
 
   hide() {
@@ -245,7 +343,7 @@ export class PointsPanel {
       : `${rows.length.toLocaleString()} points. Click a row to zoom.`
     this.el.querySelector('tbody').innerHTML = this.visible.map((p, i) =>
       `<tr data-i="${i}"><td>${i + 1}</td><td>${fmt(p.x)}</td><td>${fmt(p.y)}</td><td>${fmt(p.z)}</td>` +
-      `<td title="${esc(p.role)}">${esc(p.type)}${p.shared > 1 ? ` <small>×${p.shared}</small>` : ''}</td><td>${esc(p.layer)}</td></tr>`).join('')
+      `<td title="${esc(p.role)}">${esc(p.type)}${p.code ? ` ${esc(p.code)}` : ''}${p.shared > 1 ? ` <small>×${p.shared}</small>` : ''}</td><td>${esc(p.layer)}</td></tr>`).join('')
 
     // "Show all layer points" is offered only while a single layer is selected.
     // The markers follow the current filters (type, search) and cover every
@@ -254,6 +352,7 @@ export class PointsPanel {
     if (!layerSelected) this.showAll = false
     const btn = this.el.querySelector('.pp-showall')
     btn.hidden = !layerSelected
+    this.el.querySelector('.pp-remove').hidden = !(layerSelected && this.imported?.some((l) => l.layer === this.el.querySelector('.pp-layer').value))
     btn.textContent = this.showAll ? 'Hide layer points' : 'Show all layer points'
     btn.classList.toggle('on', this.showAll)
     this.setLayerMarkers(this.showAll ? rows : null)
