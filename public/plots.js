@@ -1,7 +1,7 @@
 // "Plots" panel: lists the plots (closed polylines) in the drawing and lets the
 // user select them on the list or on the map.
 import { DxfParser, THREE } from '@x-viewer/core'
-import { area, isInside, isSimple, overlaps, strictlyOnSegment, tolerance } from './plots/geom.js'
+import { area, isInside, isSimple, locate, overlaps, strictlyOnSegment, tolerance } from './plots/geom.js'
 
 const HIT_PX = 10 // how close (in screen pixels) the mouse must be to a point
 const UNIT_TO_M = { 1: 0.0254, 2: 0.3048, 4: 0.001, 5: 0.01, 6: 1 } // $INSUNITS -> metres
@@ -51,6 +51,7 @@ export class PlotsPanel {
     this.el.innerHTML = `
       <div class="pp-head"><span class="pp-title">Plots</span><button class="pp-x" title="Close">×</button></div>
       <div class="pp-tools"><button class="pl-new" title="Click ${PLOT_CORNERS} points on the map">+ New plot</button>
+        <button class="pl-split" title="Click 2 points on the border of one of your plots to cut it in two">Split</button>
         <button class="pl-csv secondary" title="Download your plots with corner coordinates and areas">Export CSV</button></div>
       <div class="pl-hint" hidden></div>
       <div class="pp-row pl-summary"><div class="pp-info"></div></div>
@@ -58,7 +59,8 @@ export class PlotsPanel {
     document.body.append(this.el)
     this.q = (s) => this.el.querySelector(s)
     this.q('.pp-x').onclick = () => this.onClose()
-    this.q('.pl-new').onclick = () => (this.draft ? this.cancelDraft() : this.startDraft())
+    this.q('.pl-new').onclick = () => (this.draftMode === 'new' ? this.cancelDraft() : (this.cancelDraft(), this.startDraft('new')))
+    this.q('.pl-split').onclick = () => (this.draftMode === 'split' ? this.cancelDraft() : (this.cancelDraft(), this.startDraft('split')))
     this.q('.pl-csv').onclick = () => this.exportCsv()
     this.q('tbody').onclick = (e) => {
       const del = e.target.closest('.pl-del')
@@ -185,12 +187,18 @@ export class PlotsPanel {
 
   // ---------- creating plots ----------
 
-  startDraft() {
+  // mode 'new': click PLOT_CORNERS corners. mode 'split': click 2 points on a plot's border.
+  startDraft(mode = 'new') {
     if (!this.fileKey) return
+    if (mode === 'split' && !this.userPlots().length) return this.hint('Create a plot first, then split it.', true)
     this.draft = []
-    this.q('.pl-new').textContent = 'Cancel'
-    this.q('.pl-new').classList.add('on')
-    this.hint(`Click ${PLOT_CORNERS} corners on the map. Clicks near an existing point reuse it. Backspace undoes, Esc cancels.`)
+    this.draftMode = mode
+    const btn = this.q(mode === 'split' ? '.pl-split' : '.pl-new')
+    btn.textContent = 'Cancel'
+    btn.classList.add('on')
+    this.hint(mode === 'split'
+      ? 'Click 2 points on the border of one of your plots. The line between them cuts it in two. Esc cancels.'
+      : `Click ${PLOT_CORNERS} corners on the map. Clicks near an existing point reuse it. Backspace undoes, Esc cancels.`)
     this.drawDraft()
   }
 
@@ -199,8 +207,11 @@ export class PlotsPanel {
     this.draft = null
     this.snap = null
     this.cursor = null
+    this.draftMode = null
     this.q('.pl-new').textContent = '+ New plot'
+    this.q('.pl-split').textContent = 'Split'
     this.q('.pl-new').classList.remove('on')
+    this.q('.pl-split').classList.remove('on')
     this.hint(null)
     this.redraw()
   }
@@ -216,8 +227,11 @@ export class PlotsPanel {
   }
 
   // Nearest plot border within HIT_PX: the exact point on it and which edge it is.
+  // Nearest plot border within HIT_PX: the exact point on it and which edge it is.
+  // A border's midpoint within HIT_PX wins over a plain spot on a border, so a
+  // click near the middle lands exactly in the middle (e.g. to split in equal halves).
   edgeAtScreen(e, accept = () => true) {
-    let best = null, bestD = HIT_PX
+    let best = null, bestD = HIT_PX, mid = null, midD = HIT_PX
     for (const plot of this.plots) {
       const vs = this.verts(plot)
       vs.forEach((a, i) => {
@@ -226,15 +240,15 @@ export class PlotsPanel {
         const sa = this.worldToScreen(a), sb = this.worldToScreen(b)
         const dx = sb.x - sa.x, dy = sb.y - sa.y, len2 = dx * dx + dy * dy
         if (!len2) return
+        const edge = { plotId: plot.id, a: a.id, b: b.id }
+        const dm = Math.hypot(sa.x + dx / 2 - e.clientX, sa.y + dy / 2 - e.clientY)
+        if (dm < midD) { midD = dm; mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, edge } }
         const t = Math.max(0, Math.min(1, ((e.clientX - sa.x) * dx + (e.clientY - sa.y) * dy) / len2))
         const d = Math.hypot(sa.x + t * dx - e.clientX, sa.y + t * dy - e.clientY)
-        if (d < bestD) {
-          bestD = d
-          best = { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y), edge: { plotId: plot.id, a: a.id, b: b.id } }
-        }
+        if (d < bestD) { bestD = d; best = { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y), edge } }
       })
     }
-    return best
+    return mid ?? best
   }
 
   onDraftHover(e) {
@@ -250,6 +264,7 @@ export class PlotsPanel {
     if (!p) return
     const same = (a) => (p.id ? a.id === p.id : !a.id && a.x === p.x && a.y === p.y)
     if (this.draft.some(same)) return this.hint('That point is already a corner of this plot.', true)
+    if (this.draftMode === 'split') return this.addSplitPoint(p)
     this.draft.push(p)
     if (this.draft.length < PLOT_CORNERS) {
       this.hint(`Corner ${this.draft.length} of ${PLOT_CORNERS} set. Backspace undoes, Esc cancels.`)
@@ -261,6 +276,76 @@ export class PlotsPanel {
       this.hint(error, true)
       this.drawDraft()
     }
+  }
+
+  // ---------- splitting ----------
+
+  // User plots whose border passes through p.
+  plotsWithBorderAt(p) {
+    return this.userPlots().filter((plot) => locate(p, this.verts(plot)) === 0)
+  }
+
+  addSplitPoint(p) {
+    if (!this.plotsWithBorderAt(p).length) return this.hint('Click on the border of one of your plots (cyan lines).', true)
+    this.draft.push(p)
+    if (this.draft.length < 2) {
+      this.hint('Point 1 of 2 set. Now click a point on the opposite border. Backspace undoes, Esc cancels.')
+      return this.drawDraft()
+    }
+    const error = this.finishSplit()
+    if (error) {
+      this.draft.pop()
+      this.hint(error, true)
+      this.drawDraft()
+    }
+  }
+
+  // Plot vertices with the split points inserted where they lie on an edge.
+  // Works on plain objects, so nothing changes until the split is known to be valid.
+  withSplitPoints(plot, cut) {
+    const vs = this.verts(plot).map((v) => ({ id: v.id, x: v.x, y: v.y }))
+    const eps = tolerance(vs)
+    for (const c of cut) {
+      if (vs.some((v) => (c.id ? v.id === c.id : Math.hypot(v.x - c.x, v.y - c.y) <= eps))) continue
+      const i = vs.findIndex((a, k) => strictlyOnSegment(c, a, vs[(k + 1) % vs.length], eps))
+      if (i < 0) return null
+      vs.splice(i + 1, 0, { ...c })
+    }
+    return vs
+  }
+
+  // Returns an error message, or null after splitting the plot.
+  finishSplit() {
+    const cut = this.draft
+    const m = { x: (cut[0].x + cut[1].x) / 2, y: (cut[0].y + cut[1].y) / 2 }
+    const plot = this.plotsWithBorderAt(cut[0]).find((pl) =>
+      locate(cut[1], this.verts(pl)) === 0 && locate(m, this.verts(pl)) === 1)
+    if (!plot) return 'Both points must be on the border of the same plot, with the line between them running through its inside.'
+    const vs = this.withSplitPoints(plot, cut)
+    const find = (c) => vs.findIndex((v) => (c.id ? v.id === c.id : v.x === c.x && v.y === c.y))
+    let i = find(cut[0]), j = find(cut[1])
+    if (i < 0 || j < 0) return 'Could not place the points on the plot border. Try again a little further from a corner.'
+    if (i > j) [i, j] = [j, i]
+    const partA = vs.slice(i, j + 1), partB = [...vs.slice(j), ...vs.slice(0, i + 1)]
+    if (!isSimple(partA) || !isSimple(partB)) return 'This line would leave the plot or cut it into more than two pieces. Pick another second point.'
+
+    // Valid: create the new points, add them to this plot and to any neighbour sharing that border.
+    const ids = cut.map((c) => c.id ?? this.newPoint(c.x, c.y).id)
+    for (const user of this.userPlots()) this.insertPointsOnEdges(user, ids)
+    const at = (id) => plot.pointIds.indexOf(id)
+    let a = at(ids[0]), b = at(ids[1])
+    if (a > b) [a, b] = [b, a]
+    const pids = plot.pointIds
+    const before = plot.name, total = this.areaOf(plot)
+    plot.pointIds = pids.slice(a, b + 1)
+    const n = Math.max(0, ...this.userPlots().map((p) => +(/^Plot (\d+)$/.exec(p.name)?.[1] ?? 0))) + 1
+    const other = this.addPlot({ name: `Plot ${n}`, source: 'user', layer: USER_LAYER, pointIds: [...pids.slice(b), ...pids.slice(0, a + 1)] })
+    this.save()
+    this.cancelDraft()
+    this.selected = new Set([plot.id, other.id])
+    this.render()
+    this.hint(`${before} (${this.fmtArea(total)}) split into ${plot.name} (${this.fmtArea(this.areaOf(plot))}) and ${other.name} (${this.fmtArea(this.areaOf(other))}).`)
+    return null
   }
 
   // Returns an error message, or null after adding the plot.
