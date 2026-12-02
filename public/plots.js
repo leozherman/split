@@ -7,6 +7,7 @@ const HIT_PX = 10 // how close (in screen pixels) the mouse must be to a point
 const UNIT_TO_M = { 1: 0.0254, 2: 0.3048, 4: 0.001, 5: 0.01, 6: 1 } // $INSUNITS -> metres
 const ORANGE = 0xff8c00
 const RED = 0xff3030
+const PINK = 0xff6ec7 // points locked to a border
 const CYAN = 0x00c8ff // user plots
 const YELLOW = 0xffd400 // plot being drawn
 const USER_LAYER = 'USER_PLOTS'
@@ -203,15 +204,27 @@ export class PlotsPanel {
 
   // Plots are stored as coordinates; equal coordinates become one shared point again on load.
   save() {
-    const data = this.userPlots().map((p) => ({ name: p.name, points: this.verts(p).map((v) => [v.x, v.y]) }))
+    const plots = this.userPlots().map((p) => ({ name: p.name, points: this.verts(p).map((v) => [v.x, v.y]) }))
+    const locks = []
+    for (const p of this.points.values()) {
+      const L = p.source === 'user' && this.lockOf(p)
+      if (L) locks.push([p.x, p.y, L.a.x, L.a.y, L.b.x, L.b.y])
+    }
+    const data = { plots, locks }
     try { localStorage.setItem(this.storageKey(), JSON.stringify(data)) } catch (err) { console.warn('Could not save plots', err) }
   }
 
   load() {
     let data = []
     try { data = JSON.parse(localStorage.getItem(this.storageKey()) ?? '[]') } catch {}
-    for (const p of data) {
+    const { plots = [], locks = [] } = Array.isArray(data) ? { plots: data } : data // older saves were a plain list
+    for (const p of plots) {
       this.addPlot({ name: p.name, source: 'user', layer: USER_LAYER, pointIds: p.points.map(([x, y]) => this.pointAt(x, y, 'user').id) })
+    }
+    const find = (x, y) => [...this.points.values()].find((p) => p.x === x && p.y === y)
+    for (const [x, y, ax, ay, bx, by] of locks) {
+      const p = find(x, y), a = find(ax, ay), b = find(bx, by)
+      if (p && a && b) p.lock = { a: a.id, b: b.id }
     }
   }
 
@@ -360,7 +373,7 @@ export class PlotsPanel {
     if (!isSimple(partA) || !isSimple(partB)) return 'This line would leave the plot or cut it into more than two pieces. Pick another second point.'
 
     // Valid: create the new points, add them to this plot and to any neighbour sharing that border.
-    const ids = cut.map((c) => c.id ?? this.newPoint(c.x, c.y).id)
+    const ids = cut.map((c) => c.id ?? this.newPoint(c.x, c.y, !!c.edge).id)
     for (const user of this.userPlots()) this.insertPointsOnEdges(user, ids)
     const at = (id) => plot.pointIds.indexOf(id)
     let a = at(ids[0]), b = at(ids[1])
@@ -393,7 +406,7 @@ export class PlotsPanel {
     const n = Math.max(0, ...this.userPlots().map((p) => +(/^Plot (\d+)$/.exec(p.name)?.[1] ?? 0))) + 1
     const plot = this.addPlot({
       name: `Plot ${n}`, source: 'user', layer: USER_LAYER,
-      pointIds: corners.map((c) => c.id ?? this.newPoint(c.x, c.y).id),
+      pointIds: corners.map((c) => c.id ?? this.newPoint(c.x, c.y, !!c.edge).id),
     })
     this.weld(plot)
     this.save()
@@ -426,8 +439,7 @@ export class PlotsPanel {
     const p = this.editing
     if (!p || p.source !== 'user' || !Number.isFinite(x) || !Number.isFinite(y)) return false
     const from = { x: p.x, y: p.y }
-    p.x = x
-    p.y = y
+    Object.assign(p, this.constrain(p, x, y))
     const error = this.validate(this.plotsUsing(p.id))
     if (error) {
       Object.assign(p, from)
@@ -451,7 +463,13 @@ export class PlotsPanel {
     if (!p) return
     if (p.source !== 'user') return this.hint('Points from the drawing cannot be moved.', true)
     const step = (parseFloat(this.q('.pl-step').value) || 0.1) * factor
-    this.tryMoveTo(p.x + dx * step, p.y + dy * step)
+    const L = this.lockOf(p)
+    if (!L) return this.tryMoveTo(p.x + dx * step, p.y + dy * step)
+    // Locked: slide along the border, in the direction closest to the arrow pressed.
+    const len = Math.hypot(L.b.x - L.a.x, L.b.y - L.a.y), ux = (L.b.x - L.a.x) / len, uy = (L.b.y - L.a.y) / len
+    const dot = dx * ux + dy * uy
+    if (Math.abs(dot) < 1e-6) return this.hint('This point is locked to its border. Use the arrows that point along the border.', true)
+    this.tryMoveTo(p.x + Math.sign(dot) * ux * step, p.y + Math.sign(dot) * uy * step)
   }
 
   renderEditor() {
@@ -460,7 +478,9 @@ export class PlotsPanel {
     if (!p) return
     const editable = p.source === 'user'
     const used = this.plotsUsing(p.id).map((pl) => pl.name)
-    this.q('.pl-point-title').textContent = editable ? 'Your point' : 'Drawing point'
+    const locked = editable && !!this.lockOf(p)
+    this.q('.pl-point-title').textContent = !editable ? 'Drawing point' : locked ? 'Your point 🔒 locked to border' : 'Your point'
+    this.q('.pl-point').classList.toggle('locked', locked)
     this.q('.pl-point-used').textContent = used.length ? ` — used by ${used.join(', ')}` : ''
     for (const sel of ['.pl-x', '.pl-y']) {
       const input = this.q(sel)
@@ -469,7 +489,9 @@ export class PlotsPanel {
     }
     this.q('.pl-point-edit').hidden = !editable
     this.q('.pl-point-note').textContent = editable
-      ? 'Type X/Y and press Enter, or use the arrow keys (Shift = 10×). Esc closes.'
+      ? locked
+        ? 'It slides only along its border: typed X/Y are moved onto the border, arrows move along it (Shift = 10×). Esc closes.'
+        : 'Type X/Y and press Enter, or use the arrow keys (Shift = 10×). Esc closes.'
       : 'Points from the drawing cannot be moved.'
   }
 
@@ -494,12 +516,15 @@ export class PlotsPanel {
   onMoveHover(e) {
     if (!this.onDrawing(e)) return
     const m = this.moving, p = m.point
-    // Snap to another point (they will be merged) or to a border not touching this point.
-    const other = this.pointAtScreen(e, [...this.points.keys()].filter((id) => id !== p.id))
-    const edge = !other && this.edgeAtScreen(e, (a, b) => a.id !== p.id && b.id !== p.id)
-    const w = other ?? edge ?? this.screenToWorld(e)
+    const locked = !!this.lockOf(p)
+    // Free points snap to another point (they will be merged) or to a border not
+    // touching this point. Locked points only slide along their border.
+    const other = !locked && this.pointAtScreen(e, [...this.points.keys()].filter((id) => id !== p.id))
+    const edge = !locked && !other && this.edgeAtScreen(e, (a, b) => a.id !== p.id && b.id !== p.id)
+    const raw = other || edge || this.screenToWorld(e)
+    const w = raw && (locked ? this.constrain(p, raw.x, raw.y) : raw)
     if (!w) return
-    m.target = other ?? null
+    m.target = other || null
     p.x = w.x
     p.y = w.y
     m.error = this.validate(this.plotsUsing(p.id))
@@ -572,11 +597,45 @@ export class PlotsPanel {
     return best?.plot ?? null
   }
 
-  newPoint(x, y) {
+  // onBorder: the point was placed on an existing border, so it is locked to it.
+  newPoint(x, y, onBorder = false) {
     const p = { id: `p${this.nextId++}`, x, y, source: 'user' }
+    if (onBorder) p.lock = this.borderAt(p)
     this.points.set(p.id, p)
     return p
   }
+
+  // The longest plot edge passing through p (not ending at p): { a, b } point ids, or null.
+  borderAt(p) {
+    let best = null
+    for (const plot of this.plots) {
+      const vs = this.verts(plot)
+      const eps = tolerance(vs, [p])
+      vs.forEach((a, i) => {
+        const b = vs[(i + 1) % vs.length]
+        if (a.id === p.id || b.id === p.id || !strictlyOnSegment(p, a, b, eps)) return
+        const len = Math.hypot(b.x - a.x, b.y - a.y)
+        if (!best || len > best.len) best = { a: a.id, b: b.id, len }
+      })
+    }
+    return best && { a: best.a, b: best.b }
+  }
+
+  // The border segment a locked point slides on, or null if it is free.
+  lockOf(p) {
+    const a = p?.lock && this.points.get(p.lock.a), b = p?.lock && this.points.get(p.lock.b)
+    return a && b ? { a, b } : null
+  }
+
+  // Where (x, y) ends up for this point: unchanged if free, else the nearest spot on its border.
+  constrain(p, x, y) {
+    const L = this.lockOf(p)
+    if (!L) return { x, y }
+    const { a, b } = L, dx = b.x - a.x, dy = b.y - a.y
+    const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy)))
+    return { x: a.x + t * dx, y: a.y + t * dy }
+  }
+
 
   // ---------- deleting ----------
 
@@ -745,9 +804,12 @@ export class PlotsPanel {
       const vs = this.verts(this.plot(id))
       this.add(fillMesh(vs, ORANGE, 0.35))
       this.add(outline(vs, ORANGE))
-      this.add(crosses(vs, m, RED))
+      const locked = vs.filter((v) => this.lockOf(v))
+      this.add(crosses(vs.filter((v) => !this.lockOf(v)), m, RED))
+      if (locked.length) this.add(crosses(locked, m, PINK))
+      for (const v of locked) this.add(diamond(v, m * 0.7, PINK))
     }
-    if (focus) this.add(square(focus, m * 1.5, this.moving?.error ? RED : YELLOW))
+    if (focus) this.add(square(focus, m * 1.5, this.moving?.error ? RED : this.lockOf(focus) ? PINK : YELLOW))
     this.getViewer()?.enableRender?.()
   }
 
@@ -804,6 +866,10 @@ function fillMesh(vs, color, opacity) {
 function polyline(vs, color) {
   const g = new THREE.BufferGeometry().setFromPoints(vs.map((v) => new THREE.Vector3(v.x, v.y, 0)))
   return new THREE.Line(g, new THREE.LineBasicMaterial({ color }))
+}
+
+function diamond(p, m, color) {
+  return outline([{ x: p.x, y: p.y - m }, { x: p.x + m, y: p.y }, { x: p.x, y: p.y + m }, { x: p.x - m, y: p.y }], color)
 }
 
 function square(p, m, color) {
