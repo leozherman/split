@@ -56,7 +56,7 @@ export class PlotsPanel {
       <div class="pl-hint" hidden></div>
       <div class="pl-point" hidden>
         <div class="pl-point-head"><b class="pl-point-title">Point</b><span class="pl-point-used"></span><button class="pp-x pl-point-close" title="Done (Esc)">×</button></div>
-        <div class="pl-point-row">
+        <div class="pl-point-row pl-xy">
           <label>X <input class="pl-x" type="number" step="any" /></label>
           <label>Y <input class="pl-y" type="number" step="any" /></label>
         </div>
